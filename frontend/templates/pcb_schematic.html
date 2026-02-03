@@ -1,0 +1,956 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MilkV-Duo QEMU模拟器</title>
+    
+    <!-- 引入JointJS库 -->
+    <link rel="stylesheet" type="text/css" href="https://cdnjs.cloudflare.com/ajax/libs/jointjs/3.4.2/joint.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/lodash.js/4.17.21/lodash.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/backbone.js/1.4.0/backbone-min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jointjs/3.4.2/joint.min.js"></script>
+    
+    <!-- 引入SocketIO -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <!-- 修改控制面板 -->
+<div class="control-panel">
+    <div class="panel-left">
+        <h1>MilkV-Duo PCB原理图交互模拟器</h1>
+        <div class="status-indicators">
+            <div class="status-item">
+                <span class="status-label">后端连接:</span>
+                <span id="backend-status" class="status-offline">断开</span>
+            </div>
+            <div class="status-item">
+                <span class="status-label">QEMU状态:</span>
+                <span id="qemu-status" class="status-offline">未启动</span>
+            </div>
+            <div class="status-item">
+                <span class="status-label">用户代码:</span>
+                <span id="user-code-status" class="status-offline">未加载</span>
+            </div>
+        </div>
+    </div>
+    <div class="panel-right">
+        <button id="start-simulation" class="btn btn-primary">启动QEMU模拟</button>
+        <button id="run-user-code" class="btn btn-success">启动用户代码</button>
+        <button id="reset-simulation" class="btn btn-secondary">重置模拟</button>
+        <button id="help-btn" class="btn btn-info">帮助</button>
+    </div>
+</div>
+
+    <style>
+        /* 基础样式 */
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        
+        body {
+            background-color: #f5f7fa;
+            color: #333;
+            line-height: 1.6;
+            height: 100vh;
+        }
+        
+        /* 顶部控制栏样式 */
+        .control-panel {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 15px 20px;
+            background: linear-gradient(135deg, #2c3e50, #1a2530);
+            color: white;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            height: 80px;
+            position: sticky;
+            top: 0;
+            z-index: 100;
+        }
+        
+        .panel-left h1 {
+            font-size: 1.5rem;
+            margin-bottom: 8px;
+        }
+        
+        .status-indicators {
+            display: flex;
+            gap: 20px;
+        }
+        
+        .status-item {
+            display: flex;
+            align-items: center;
+        }
+        
+        .status-label {
+            margin-right: 8px;
+            font-size: 0.9rem;
+            opacity: 0.8;
+        }
+        
+        .status-online {
+            color: #4CAF50;
+            font-weight: bold;
+        }
+        
+        .status-offline {
+            color: #f44336;
+            font-weight: bold;
+        }
+        
+        .panel-right {
+            display: flex;
+            gap: 10px;
+        }
+        
+        .btn {
+            padding: 8px 16px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: 500;
+            transition: all 0.3s ease;
+        }
+        
+        .btn-primary {
+            background-color: #3498db;
+            color: white;
+        }
+        
+        .btn-primary:hover {
+            background-color: #2980b9;
+        }
+        
+        .btn-secondary {
+            background-color: #95a5a6;
+            color: white;
+        }
+        
+        .btn-secondary:hover {
+            background-color: #7f8c8d;
+        }
+        
+        .btn-info {
+            background-color: #17a2b8;
+            color: white;
+        }
+        
+        .btn-info:hover {
+            background-color: #138496;
+        }
+        
+        /* 主内容区域样式 */
+        .main-container {
+            display: flex;
+            height: calc(100vh - 80px); /* 固定高度 */
+            overflow: hidden; /* 防止内部元素溢出 */
+        }
+        
+        /* 左侧整体容器 - 作为整体滚动区域 */
+        .left-container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            padding: 20px;
+            gap: 20px;
+            overflow-y: auto; /* 左侧整体可以滚动 */
+            margin-right: 20px;
+        }
+        
+        /* PCB原理图画布容器 - 内部可滚动 */
+        .canvas-container {
+            background-color: white;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+            overflow-y: hidden; 
+            height: 800px; /* 固定画布容器高度 */
+            width: 1250px;  /* 固定画布容器宽度 */
+            flex-shrink: 0; /* 防止被压缩 */
+        }
+        
+        /* 画布本身保持JS中设置的大小 */
+        #pcb-schematic {
+            width: 2000px;  /* 画布宽度 */
+            height: 1500px; /* 画布高度 */
+            background-color: white;
+        }
+        
+        /* 系统日志容器 - 内部可滚动 */
+        .log-container {
+            background-color: white;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+            padding: 15px;
+            height: 500px; /* 固定高度 */
+            flex-shrink: 0; /* 防止被压缩 */
+            display: flex;
+            flex-direction: column;
+            width: 100%; /* 宽度与左侧容器一致 */
+        }
+        
+        .log-container h3 {
+            font-size: 1.2rem;
+            margin-bottom: 15px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid #eee;
+            color: #2c3e50;
+            flex-shrink: 0; /* 标题不压缩 */
+        }
+        
+        .log-content {
+            flex: 1; /* 日志内容占据剩余空间 */
+            overflow-y: auto; /* 日志内容可滚动 */
+            background-color: #f8f9fa;
+            padding: 10px;
+            border-radius: 4px;
+            font-family: monospace;
+            font-size: 0.85rem;
+        }
+        
+        .log-entry {
+            margin-bottom: 8px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid #e9ecef;
+        }
+        
+        /* 右侧信息面板样式 */
+        .info-panel {
+            width: 400px; /* 固定宽度 */
+            background-color: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            overflow-y: auto; /* 允许内容滚动 */
+            margin: 20px 20px 20px 0; /* 添加右边距 */
+        }
+        
+        .panel-section {
+            margin-bottom: 0;
+        }
+        
+        .panel-section h3 {
+            font-size: 1.2rem;
+            margin-bottom: 15px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid #eee;
+            color: #2c3e50;
+        }
+        
+        .info-content {
+            min-height: 80px;
+        }
+        
+        /* 信号状态网格布局 */
+        .signal-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            max-height: 500px; /* 增加高度 */
+            overflow-y: auto; /* 允许内容滚动 */
+        }
+        
+        .signal-item {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 10px;
+            padding: 8px;
+            background-color: #f8f9fa;
+            border-radius: 4px;
+        }
+        
+        .signal-name {
+            font-weight: 500;
+        }
+        
+        .signal-value {
+            font-weight: bold;
+            padding: 2px 8px;
+            border-radius: 4px;
+        }
+        
+        .high {
+            background-color: #4CAF50;
+            color: white;
+        }
+        
+        .low {
+            background-color: #f44336;
+            color: white;
+        }
+        
+        .unknown {
+            background-color: #9E9E9E;
+            color: white;
+        }
+    </style>
+</head>
+<body>
+    <!-- 主内容区域 -->
+    <div class="main-container">
+        <!-- 左侧：画布和日志 - 作为一个整体区域 -->
+        <div class="left-container">
+            <!-- PCB原理图画布 -->
+            <div class="canvas-container">
+                <div id="pcb-schematic"></div>
+            </div>
+          
+            <!--代码状态面板 -->
+<div class="user-code-panel" style="background: white; padding: 15px; border-radius: 8px; margin-bottom: 20px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+    <h3 style="margin-bottom: 10px;">用户代码状态</h3>
+    <div id="user-code-status-message" style="padding: 10px; background: #f8f9fa; border-radius: 4px; min-height: 40px; display: flex; align-items: center;">
+        等待用户代码...
+    </div>
+    <div style="display: flex; gap: 10px; margin-top: 10px;">
+        <button onclick="compileUserCode()" class="btn btn-warning" style="padding: 8px 12px; font-size: 0.9rem;">编译代码</button>
+        <button onclick="runUserCode()" class="btn btn-success" style="padding: 8px 12px; font-size: 0.9rem;">运行代码</button>
+    </div>
+</div>
+
+            <!-- 系统日志 -->
+            <div class="log-container">
+                <h3>系统日志</h3>
+                <div id="system-log" class="log-content">
+                    <div class="log-entry">系统就绪，等待启动模拟...</div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- 右侧信息面板 -->
+        <div class="info-panel">
+            <div class="panel-section">
+                <h3>元件信息</h3>
+                <div id="component-info" class="info-content">
+                    <p>点击PCB上的元件查看详细信息</p>
+                </div>
+            </div>
+            
+            <div class="panel-section">
+                <h3>GPIO信号状态</h3>
+                <div id="signal-status" class="info-content">
+                    <div class="signal-grid">
+                        <!-- GPIO0-27 信号状态将在这里动态生成 -->
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='pcb_designer.js') }}"></script>
+    
+<script>
+    // 全局变量
+    let simulationActive = false;
+    let simulationInterval;
+    let socket;
+    
+    // 初始化GPIO信号状态显示
+    document.addEventListener('DOMContentLoaded', function() {
+        const signalGrid = document.querySelector('.signal-grid');
+        
+        // 创建GPIO0-27的信号状态项
+        for (let i = 0; i <= 27; i++) {
+            const signalItem = document.createElement('div');
+            signalItem.className = 'signal-item';
+            signalItem.id = `gpio${i}-item`;
+            signalItem.innerHTML = `
+                <span class="signal-name">GPIO${i}:</span>
+                <span class="signal-value low" id="gpio${i}-state">LOW</span>
+            `;
+            signalGrid.appendChild(signalItem);
+        }
+        
+        // 设置MilkV-Duo 256M的默认GPIO状态
+        setTimeout(() => {
+            setGPIOState(25, 'HIGH'); // LED GPIO25默认高电平
+            setGPIOState(12, 'HIGH'); // 按钮GPIO12默认高电平（上拉）
+        }, 100);
+        
+        // 初始化实时更新功能（但不启动模拟）
+        initializeRealTimeUpdates();
+        addCodeEditor();
+    });
+    
+    // 初始化实时更新功能
+    function initializeRealTimeUpdates() {
+        // 初始化Socket连接
+        initializeSocketConnection();
+        
+        // 设置事件监听器
+        setupEventListeners();
+    }
+    
+    // 初始化Socket连接
+    function initializeSocketConnection() {
+        try {
+            // 尝试连接到后端SocketIO服务器
+            socket = io();
+            
+            socket.on('connect', function() {
+                document.getElementById('backend-status').textContent = '已连接';
+                document.getElementById('backend-status').className = 'status-online';
+                addLogEntry("后端连接已建立");
+            });
+            
+            socket.on('disconnect', function() {
+                document.getElementById('backend-status').textContent = '断开';
+                document.getElementById('backend-status').className = 'status-offline';
+                addLogEntry("后端连接已断开");
+            });
+            
+            // 监听GPIO状态更新
+            socket.on('hardware_state_update', function(data) {
+                if (!simulationActive) return; // 只有在模拟激活时才处理更新
+                
+                console.log('接收到硬件状态更新:', data);
+                if (data && data.pin && data.state) {
+                    // 将GP25转换为25格式
+                    const gpioNumber = parseInt(data.pin.replace('GP', ''));
+                    if (!isNaN(gpioNumber) && gpioNumber >= 0 && gpioNumber <= 27) {
+                        setGPIOState(gpioNumber, data.state);
+                        
+                        // 更新LED颜色 - 通过全局的pcbSchematic实例
+                        if (window.pcbSchematic) {
+                            // 特殊处理板载LED (GP25)
+                            if (data.pin === 'GP25') {
+                                window.pcbSchematic.updateBoardLED(data.state);
+                            } else {
+                                // 其他LED使用统一方法
+                                window.pcbSchematic.updateLEDByPin(data.pin, data.state);
+                            }
+                        }
+                    }
+                }
+            });
+            
+            // 监听QEMU状态更新
+            socket.on('simulation_status', function(data) {
+                if (data && data.status) {
+                    updateQEMUStatus(data.status);
+                }
+            });
+            
+        } catch (error) {
+            console.error("Socket连接失败:", error);
+            addLogEntry("Socket连接失败，请启动模拟模式");
+        }
+    }
+    
+    // 设置事件监听器
+    function setupEventListeners() {
+        document.getElementById('start-simulation').addEventListener('click', startSimulation);
+         document.getElementById('run-user-code').addEventListener('click', runUserCode);
+        document.getElementById('reset-simulation').addEventListener('click', resetSimulation);
+        document.getElementById('help-btn').addEventListener('click', showHelp);
+    }
+    
+    // 启动模拟
+    function startSimulation() {
+        if (simulationActive) {
+            addLogEntry("模拟已在运行中");
+            return;
+        }
+        
+        simulationActive = true;
+	window.simulationActive = true; // 确保全局变量设置
+        document.getElementById('qemu-status').textContent = '运行中';
+        document.getElementById('qemu-status').className = 'status-online';
+        
+        addLogEntry("🚀 QEMU模拟已启动 - 所有部件开始工作");
+        addLogEntry("📋 系统状态: GPIO内部连接已激活");
+        addLogEntry("💡 板载LED开始闪烁");
+        
+        // 如果Socket连接可用，发送启动命令
+        if (socket && socket.connected) {
+            socket.emit('start_simulation');
+            addLogEntry("✅ 已发送启动命令到后端");
+        } else {
+            // 否则启用模拟模式
+            enableSimulationMode();
+        }
+        
+        // 更新UI状态
+        updateUIForSimulation(true);
+    }
+    
+    // 重置模拟
+    function resetSimulation() {
+        simulationActive = false;
+        clearInterval(simulationInterval);
+        
+        document.getElementById('qemu-status').textContent = '未启动';
+        document.getElementById('qemu-status').className = 'status-offline';
+        
+        // 重置所有GPIO状态为LOW
+        for (let i = 0; i <= 27; i++) {
+            setGPIOState(i, 'LOW');
+        }
+        
+        // 设置默认状态
+        setGPIOState(25, 'HIGH'); // LED GPIO25默认高电平
+        setGPIOState(12, 'HIGH'); // 按钮GPIO12默认高电平（上拉）
+        
+        addLogEntry("🔄 模拟已重置 - 所有部件停止工作");
+        
+        // 如果Socket连接可用，发送重置命令
+        if (socket && socket.connected) {
+            socket.emit('reset_simulation');
+        }
+        
+        // 更新UI状态
+        updateUIForSimulation(false);
+    }
+    
+    // 更新UI状态以反映模拟状态
+    function updateUIForSimulation(isActive) {
+        const startBtn = document.getElementById('start-simulation');
+        const resetBtn = document.getElementById('reset-simulation');
+        
+        if (isActive) {
+            startBtn.disabled = true;
+            startBtn.textContent = '模拟运行中...';
+            resetBtn.disabled = false;
+        } else {
+            startBtn.disabled = false;
+            startBtn.textContent = '启动QEMU模拟';
+            resetBtn.disabled = true;
+        }
+    }
+    
+    // 显示帮助
+    function showHelp() {
+        addLogEntry("=== 使用帮助 ===");
+        addLogEntry("1. 点击'启动QEMU模拟'开始仿真");
+        addLogEntry("2. 模拟启动后，GPIO25板载LED会自动闪烁");
+        addLogEntry("3. 点击PCB上的按钮元件进行交互");
+        addLogEntry("4. 观察LED状态变化和GPIO信号");
+        addLogEntry("5. 点击'重置模拟'停止所有部件工作");
+    }
+    
+    // 启用模拟模式
+    function enableSimulationMode() {
+        addLogEntry("⚠️ 启用模拟模式 - 使用模拟数据");
+        
+        // 开始模拟GPIO状态变化
+        startGPIOsimulation();
+    }
+    
+    // 开始GPIO模拟
+    function startGPIOsimulation() {
+        // 清除之前的模拟
+        clearInterval(simulationInterval);
+        
+        // 设置模拟间隔
+        simulationInterval = setInterval(() => {
+            if (!simulationActive) return;
+            
+            // 模拟真实启动序列
+            simulateRealBootSequence();
+            
+        }, 1000); // 每秒更新一次
+    }
+    
+    // 模拟真实启动序列
+    function simulateRealBootSequence() {
+        if (!simulationActive) return;
+        
+        // 模拟LED闪烁（GPIO25）- 板载LED
+        const ledState = document.getElementById('gpio25-state').textContent;
+        setGPIOState(25, ledState === 'HIGH' ? 'LOW' : 'HIGH');
+        
+        // 随机模拟按钮按下（GPIO12）
+        if (Math.random() < 0.1) { // 10%的概率模拟按钮按下
+            setGPIOState(12, 'LOW');
+            // 按钮按下应该触发GP13点亮
+            setGPIOState(13, 'HIGH');
+            setTimeout(() => {
+                if (simulationActive) {
+                    setGPIOState(12, 'HIGH');
+                    setGPIOState(13, 'LOW');
+                }
+            }, 500); // 500ms后恢复
+        }
+    }
+    
+    // 设置GPIO状态的辅助函数
+    function setGPIOState(gpioNumber, state) {
+        const element = document.getElementById(`gpio${gpioNumber}-state`);
+        const itemElement = document.getElementById(`gpio${gpioNumber}-item`);
+        
+        if (element && itemElement) {
+            // 检查状态是否实际改变
+            const currentState = element.textContent;
+            if (currentState !== state) {
+                element.textContent = state;
+                element.className = `signal-value ${state.toLowerCase()}`;
+                
+                // 添加高亮效果
+                itemElement.classList.add('updated');
+                setTimeout(() => {
+                    itemElement.classList.remove('updated');
+                }, 1000);
+                
+                // 记录状态变化到日志（仅记录重要GPIO）
+                if (gpioNumber === 12 || gpioNumber === 13 || gpioNumber === 25) {
+                    addLogEntry(`GPIO${gpioNumber} 状态改变: ${state}`);
+                }
+            }
+        }
+    }
+    
+    // 更新QEMU状态
+    function updateQEMUStatus(status) {
+        const qemuStatusElement = document.getElementById('qemu-status');
+        qemuStatusElement.textContent = status;
+        
+        if (status === 'started' || status === 'running') {
+            qemuStatusElement.className = 'status-online';
+        } else if (status === 'stopped') {
+            qemuStatusElement.className = 'status-offline';
+        } else {
+            qemuStatusElement.className = 'status-simulating';
+        }
+    }
+    
+    // 添加日志条目
+    function addLogEntry(message) {
+        const logContent = document.getElementById('system-log');
+        const timestamp = new Date().toLocaleTimeString();
+        const logEntry = document.createElement('div');
+        logEntry.className = 'log-entry';
+        logEntry.innerHTML = `<span style="color: #888;">[${timestamp}]</span> ${message}`;
+        
+        logContent.appendChild(logEntry);
+        
+        // 自动滚动到底部
+        logContent.scrollTop = logContent.scrollHeight;
+        
+        // 限制日志条目数量
+        const entries = logContent.getElementsByClassName('log-entry');
+        if (entries.length > 100) {
+            logContent.removeChild(entries[0]);
+        }
+    }
+    
+    // Tab切换功能
+function openTab(tabName) {
+    // 隐藏所有tab内容
+    const tabContents = document.getElementsByClassName('tab-content');
+    for (let i = 0; i < tabContents.length; i++) {
+        tabContents[i].classList.remove('active');
+    }
+    
+    // 移除所有tab按钮的active类
+    const tabButtons = document.getElementsByClassName('tab-btn');
+    for (let i = 0; i < tabButtons.length; i++) {
+        tabButtons[i].classList.remove('active');
+    }
+    
+    // 显示选中的tab内容并激活按钮
+    document.getElementById(tabName).classList.add('active');
+    event.currentTarget.classList.add('active');
+}
+
+// 编译代码
+async function compileCode() {
+    const code = document.getElementById('code-editor').value;
+    const compileOutput = document.getElementById('compile-output');
+    
+    if (!code.trim()) {
+        compileOutput.innerHTML = '<div style="color: #f44336;">❌ 错误：代码不能为空</div>';
+        openTab('compile-tab');
+        return;
+    }
+    
+    compileOutput.innerHTML = '<div style="color: #ff9800;">🔄 编译中，请稍候...</div>';
+    openTab('compile-tab');
+    
+    try {
+        const response = await fetch('/api/compile', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                code: code,
+                filename: 'user_code.c'
+            })
+        });
+        
+        const result = await response.json();
+        
+        if (result.success) {
+            compileOutput.innerHTML = `<div style="color: #4CAF50;">✅ ${result.message}</div>
+                                      <div style="margin-top: 10px; color: #ccc;">${result.output}</div>`;
+            document.getElementById('firmware-status').textContent = '已编译';
+            document.getElementById('firmware-status').style.color = '#4CAF50';
+            
+            addLogEntry(`✅ 代码编译成功: ${result.message}`);
+        } else {
+            compileOutput.innerHTML = `<div style="color: #f44336;">❌ ${result.message}</div>
+                                      <div style="margin-top: 10px; color: #ff6b6b;">${result.output}</div>`;
+            addLogEntry(`❌ 代码编译失败: ${result.message}`);
+        }
+    } catch (error) {
+        compileOutput.innerHTML = `<div style="color: #f44336;">❌ 编译请求失败: ${error}</div>`;
+        addLogEntry(`❌ 编译请求失败: ${error}`);
+    }
+}
+
+// 烧录固件到开发板
+async function programFirmware() {
+    const firmwareStatus = document.getElementById('firmware-status');
+    
+    if (firmwareStatus.textContent !== '已编译') {
+        addLogEntry('❌ 请先编译代码再进行烧录');
+        return;
+    }
+    
+    addLogEntry('🔄 开始烧录固件到开发板...');
+    
+    try {
+        const response = await fetch('/api/program', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            }
+        });
+        
+        const result = await response.json();
+        
+        if (result.success) {
+            addLogEntry(`✅ ${result.message}`);
+            firmwareStatus.textContent = '已烧录';
+            firmwareStatus.style.color = '#2196F3';
+            
+            // 自动切换到运行状态
+            setTimeout(() => {
+                if (!simulationActive) {
+                    startSimulation();
+                }
+            }, 1000);
+        } else {
+            addLogEntry(`❌ ${result.message}`);
+        }
+    } catch (error) {
+        addLogEntry(`❌ 烧录请求失败: ${error}`);
+    }
+}
+
+// 保存代码（本地存储）
+function saveCode() {
+    const code = document.getElementById('led_blink.c').value;
+    localStorage.setItem('milkv_duo_code', code);
+    addLogEntry('💾 代码已保存到本地存储');
+}
+
+// 保存用户代码到服务器
+async function saveUserCode() {   
+    try {
+    const editor = document.getElementById('code-editor');
+        if (!editor) {
+            throw new Error('代码编辑器未找到');
+        }
+        
+        const code = editor.value;
+        localStorage.setItem('milkv_user_code', code);
+        const response = await fetch('/api/save_code', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                code: code,
+                filename: 'led_blink.c'
+            })
+        });
+    } catch (error) {
+        console.error('保存代码失败:', error);
+        addLogEntry('❌ 保存失败：' + error.message);
+    }
+}
+
+// 编译用户代码
+async function compileUserCode() {
+    const statusMessage = document.getElementById('user-code-status-message');
+    const editor = document.getElementById('code-editor');
+    
+    // 检查代码是否为空
+    if (!editor || !editor.value.trim()) {
+        statusMessage.innerHTML = '❌ 错误：代码不能为空';
+        addLogEntry('❌ 编译失败：代码编辑器为空');
+        return;
+    }
+    
+    statusMessage.innerHTML = '🔄 正在编译用户代码...';
+    
+    try {
+        // 获取编辑器中的代码
+        const code = editor.value;
+        
+        const response = await fetch('/api/compile', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                action: 'compile',
+                code: code,  // 发送实际的代码内容
+                filename: 'user_code.c'
+            })
+        });
+        
+        const result = await response.json();
+        
+        if (result.success) {
+            statusMessage.innerHTML = '✅ 用户代码编译成功！';
+            addLogEntry('✅ 用户代码编译完成，准备运行');
+            
+            // 更新用户代码状态
+            document.getElementById('user-code-status').textContent = '已编译';
+            document.getElementById('user-code-status').className = 'status-online';
+        } else {
+            statusMessage.innerHTML = `❌ 编译失败: ${result.message}`;
+            addLogEntry(`❌ 用户代码编译失败: ${result.message}`);
+        }
+    } catch (error) {
+        statusMessage.innerHTML = `❌ 编译请求失败: ${error}`;
+        addLogEntry(`❌ 编译请求失败: ${error}`);
+    }
+}
+// 添加代码编辑器到页面
+function addCodeEditor() {
+    console.log('开始创建代码编辑器...');
+    
+    // 检查是否已经存在代码编辑器
+    if (document.getElementById('code-editor-container')) {
+        console.log('代码编辑器已存在');
+        return;
+    }
+    
+    // 创建代码编辑器容器
+    const codeEditorHTML = `
+        <div class="code-editor-panel" id="code-editor-container" style="margin-top: 20px; background: #f8f9fa; padding: 15px; border-radius: 8px;">
+            <h4 style="margin-bottom: 10px;">代码编辑器</h4>
+            <textarea id="code-editor" style="width: 100%; height: 200px; font-family: monospace; padding: 10px; border: 1px solid #ddd; border-radius: 4px; resize: vertical;" 
+                      placeholder="// 正在加载外部示例代码...">// 正在从外部文件加载示例代码...</textarea>
+            <div style="display: flex; gap: 10px; margin-top: 10px;">
+                <button onclick="saveUserCode()" class="btn btn-secondary" style="padding: 6px 12px; font-size: 0.8rem;">保存代码</button>
+                <button onclick="loadExampleCode()" class="btn btn-info" style="padding: 6px 12px; font-size: 0.8rem;">重新加载示例</button>
+                <button onclick="clearCode()" class="btn btn-secondary" style="padding: 6px 12px; font-size: 0.8rem;">清空</button>
+            </div>
+        </div>
+    `;
+    
+    // 使用更可靠的选择器
+    let userCodePanel = document.querySelector('.left-container .user-code-panel');
+    
+    if (!userCodePanel) {
+        // 如果没找到，尝试其他选择器
+        userCodePanel = document.querySelector('.user-code-panel');
+    }
+    
+    if (userCodePanel) {
+        userCodePanel.insertAdjacentHTML('afterend', codeEditorHTML);
+        console.log('代码编辑器创建成功');
+        
+        // 编辑器创建后立即加载外部示例代码
+        setTimeout(() => {
+            loadExampleCode();
+        }, 100);
+    } else {
+        console.error('用户代码状态面板未找到，无法创建代码编辑器');
+        // 在系统日志中显示错误
+        addLogEntry('❌ 错误：无法创建代码编辑器，用户代码面板未找到');
+    }
+}
+
+// 清空代码编辑器
+function clearCode() {
+    const editor = document.getElementById('code-editor');
+    if (editor) {
+        editor.value = '';
+        addLogEntry('已清空代码编辑器');
+    }
+}
+// 运行用户代码
+async function runUserCode() {
+    const statusMessage = document.getElementById('user-code-status-message');
+    
+    // 检查是否已经编译
+    const userCodeStatus = document.getElementById('user-code-status').textContent;
+    if (userCodeStatus !== '已编译') {
+        statusMessage.innerHTML = '❌ 请先编译用户代码';
+        addLogEntry('❌ 请先编译用户代码再运行');
+        return;
+    }
+    
+    statusMessage.innerHTML = '🚀 正在运行用户代码...';
+    
+    try {
+        const response = await fetch('/api/run', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                action: 'run_user_code'
+            })
+        });
+        
+        const result = await response.json();
+        
+        if (result.success) {
+            statusMessage.innerHTML = '✅ 用户代码正在运行！';
+            addLogEntry('🚀 用户代码开始执行');
+            addLogEntry('💡 RISCV程序: LED闪烁模式启动');
+            
+            // 更新用户代码状态
+            document.getElementById('user-code-status').textContent = '运行中';
+        } else {
+            statusMessage.innerHTML = `❌ 运行失败: ${result.message}`;
+            addLogEntry(`❌ 用户代码运行失败: ${result.message}`);
+        }
+    } catch (error) {
+        statusMessage.innerHTML = `❌ 运行请求失败: ${error}`;
+        addLogEntry(`❌ 运行请求失败: ${error}`);
+    }
+}
+
+// 保存用户代码
+function saveUserCode() {
+    const code = document.getElementById('code-editor').value;
+    localStorage.setItem('milkv_user_code', code);
+    addLogEntry('💾 用户代码已保存到本地');
+}
+
+// 修改加载示例代码函数
+async function loadExampleCode() {
+    try {
+        addLogEntry('正在从examples目录加载示例代码...');
+        const editor = document.getElementById('code-editor');
+        if (!editor) {
+            throw new Error('代码编辑器未找到');
+        }        
+        editor.value = '// 正在加载示例代码...';
+        const response = await fetch('/examples/led_blink.c');        
+        
+        const code = await response.text();
+        editor.value = code;
+        addLogEntry('✅ 已从examples目录加载LED闪烁示例代码');
+        
+    } catch (error) {
+        console.error('加载示例代码失败:', error);
+        addLogEntry(`❌ 加载示例失败: ${error.message}`);
+        }
+}
+</script>
+</body>
+</html>
